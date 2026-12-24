@@ -1,0 +1,27 @@
+{
+  "name": "cleanpage",
+  "version": "1.5.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "wxt build",
+    "check": "wxt prepare && vue-tsc --noEmit",
+    "test": "vitest run",
+    "e2e": "node tests/browser.mjs && node tests/advanced.mjs"
+  },
+  "dependencies": {
+    "vue": "^3.5.0",
+    "lucide-vue-next": "^0.577.0",
+    "idb": "^8.0.0"
+  },
+  "devDependencies": {
+    "wxt": "0.21.5",
+    "@wxt-dev/module-vue": "1.0.3",
+    "@types/chrome": "latest",
+    "typescript": "~5.9.3",
+    "vue-tsc": "^3.2.0",
+    "vitest": "^4.0.0",
+    "playwright": "1.66.1",
+    "prettier": "^3.7.0"
+  }
+}

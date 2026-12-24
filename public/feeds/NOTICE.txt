@@ -1,0 +1,16 @@
+EasyList and EasyList China — compressed snapshots, CC BY-SA 3.0.
+The EasyList authors https://easylist.to/
+EasyList China contributors https://github.com/easylist/easylistchina
+https://easylist.to/pages/licence.html
+https://creativecommons.org/licenses/by-sa/3.0/
+https://easylist.to/easylist/easylist.txt
+https://easylist-downloads.adblockplus.org/easylistchina.txt
+
+Optional online subscriptions (downloaded only when selected):
+AdGuard Base and AdGuard Chinese, AdGuard Team
+https://github.com/AdguardTeam/AdguardFilters/blob/master/LICENSE
+https://filters.adtidy.org/extension/chromium/filters/2.txt
+https://filters.adtidy.org/extension/chromium/filters/224.txt
+Fanboy's Annoyance List, EasyList authors and contributors, CC BY 3.0
+https://creativecommons.org/licenses/by/3.0/
+https://secure.fanboy.co.nz/fanboy-annoyance.txt
