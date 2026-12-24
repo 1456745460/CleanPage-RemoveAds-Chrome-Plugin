@@ -268,6 +268,38 @@ try {
   await options.getByRole("button", { name: "删除跨站规则" }).click();
   await visible("#learn");
   console.log("三站建议、用户确认及删除跨站规则通过");
+  await options.getByRole("link", { name: "网站管理" }).click();
+  const search = options.getByRole("searchbox", { name: "搜索域名" });
+  const domains = options.locator("summary");
+  const first = domains.filter({ hasText: "first.test" });
+  await first.waitFor({ timeout: 5000 });
+  const allDomains = await domains.allTextContents();
+  assert(allDomains.includes("second.test"));
+  assert.equal(await options.getByRole("checkbox").count(), 0);
+  await search.fill(" FIRst ");
+  assert.deepEqual(await domains.allTextContents(), ["first.test"]);
+  await first.click();
+  const tabs = options.getByRole("checkbox", { name: /禁止本站新标签页/ });
+  await tabs.check();
+  await first.press("Enter");
+  await tabs.waitFor({ state: "hidden" });
+  await search.fill("missing.test");
+  await options.getByText("没有匹配的网站").waitFor();
+  await search.clear();
+  assert.deepEqual(await domains.allTextContents(), allDomains);
+  await options.waitForFunction(
+    async () => {
+      const { config } = await chrome.storage.local.get("config");
+      return config.sites["first.test"].noNewTabs;
+    },
+    null,
+    { timeout: 5000 },
+  );
+  assert.equal(
+    (await send("state", { host: "second.test" })).site.noNewTabs,
+    false,
+  );
+  console.log("网站列表默认合拢、域名搜索、展开收起和独立设置保存通过");
   await send("config", { patch: { visual: true } });
   await page.evaluate(async () => {
     const canvas = document.createElement("canvas");

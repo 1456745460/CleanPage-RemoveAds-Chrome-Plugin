@@ -4,6 +4,8 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Globe,
+  Search,
+  ChevronDown,
   ScanLine,
   History,
   RefreshCw,
@@ -78,6 +80,11 @@ const sites = computed(() =>
     ...siteFor(config.value, host),
   })),
 );
+const siteSearch = ref("");
+const filteredSites = computed(() => {
+  const query = siteSearch.value.trim().toLowerCase();
+  return sites.value.filter(({ host }) => host.toLowerCase().includes(query));
+});
 const rules = computed(() =>
   sites.value
     .flatMap((s) => s.rules.map((rule) => ({ host: s.host, rule })))
@@ -387,79 +394,95 @@ function reset(host: string) {
             </button>
           </div></section
       ></template>
-      <template v-if="page === 'sites'"
-        ><section v-if="!sites.length">
+      <template v-if="page === 'sites'">
+        <div class="site-search">
+          <Search aria-hidden="true" />
+          <input
+            type="search"
+            v-model="siteSearch"
+            aria-label="搜索域名"
+            placeholder="搜索域名"
+          />
+        </div>
+        <section v-if="!sites.length">
           在插件面板为网站设置独立防护后，可在这里管理。
         </section>
-        <section v-for="s in sites" :key="s.host">
-          <div class="row">
-            <h2>{{ s.host }}</h2>
-            <button @click="reset(s.host)">恢复默认</button>
-          </div>
-          <label class="row"
-            >启用防护<input
-              type="checkbox"
-              :checked="s.enabled"
-              @change="patch({ enabled: !s.enabled }, s.host)" /></label
-          ><label class="row">
-            禁止本站新标签页（刷新后生效）
-            <input
-              type="checkbox"
-              :checked="s.noNewTabs"
-              :disabled="!s.enabled || !config.navigation"
-              @change="patch({ noNewTabs: !s.noNewTabs }, s.host)"
-            /> </label
-          ><label class="row"
-            >悬浮球<input
-              type="checkbox"
-              :checked="s.ball"
-              @change="patch({ ball: !s.ball }, s.host)"
-          /></label>
-          <div class="row">
-            <label :for="'level-' + s.host">广告过滤</label>
-            <select
-              :id="'level-' + s.host"
-              :value="config.sites[s.host]?.adLevel ?? ''"
-              @change="
-                run('adLevel', {
-                  host: s.host,
-                  value: ($event.target as HTMLSelectElement).value,
-                })
-              "
-            >
-              <option value="">
-                跟随全局 · {{ adLevels[config.adLevel] }}
-              </option>
-              <option v-for="(label, key) in adLevels" :key="key" :value="key">
-                {{ label }}
-              </option>
-            </select>
-          </div>
-          <div class="row">
-            跳转防护
-            <div class="segment">
-              <button
-                v-for="(value, key) in levels"
-                :key="key"
-                :class="{ active: s.level === key }"
-                @click="patch({ level: key }, s.host)"
+        <section v-else-if="!filteredSites.length" role="status">
+          没有匹配的网站
+        </section>
+        <section v-else class="site-list">
+          <details v-for="s in filteredSites" :key="s.host">
+            <summary>{{ s.host }}<ChevronDown aria-hidden="true" /></summary>
+            <label class="row"
+              >启用防护<input
+                type="checkbox"
+                :checked="s.enabled"
+                @change="patch({ enabled: !s.enabled }, s.host)" /></label
+            ><label class="row">
+              禁止本站新标签页（刷新后生效）
+              <input
+                type="checkbox"
+                :checked="s.noNewTabs"
+                :disabled="!s.enabled || !config.navigation"
+                @change="patch({ noNewTabs: !s.noNewTabs }, s.host)"
+              /> </label
+            ><label class="row"
+              >悬浮球<input
+                type="checkbox"
+                :checked="s.ball"
+                @change="patch({ ball: !s.ball }, s.host)"
+            /></label>
+            <div class="row">
+              <label :for="'level-' + s.host">广告过滤</label>
+              <select
+                :id="'level-' + s.host"
+                :value="config.sites[s.host]?.adLevel ?? ''"
+                @change="
+                  run('adLevel', {
+                    host: s.host,
+                    value: ($event.target as HTMLSelectElement).value,
+                  })
+                "
               >
-                {{ value }}
+                <option value="">
+                  跟随全局 · {{ adLevels[config.adLevel] }}
+                </option>
+                <option
+                  v-for="(label, key) in adLevels"
+                  :key="key"
+                  :value="key"
+                >
+                  {{ label }}
+                </option>
+              </select>
+            </div>
+            <div class="row">
+              跳转防护
+              <div class="segment">
+                <button
+                  v-for="(value, key) in levels"
+                  :key="key"
+                  :class="{ active: s.level === key }"
+                  @click="patch({ level: key }, s.host)"
+                >
+                  {{ value }}
+                </button>
+              </div>
+            </div>
+            <div class="row" v-for="domain in s.allow" :key="domain">
+              允许跳转至 {{ domain
+              }}<button
+                @click="
+                  patch({ allow: s.allow.filter((h) => h !== domain) }, s.host)
+                "
+              >
+                移除
               </button>
             </div>
-          </div>
-          <div class="row" v-for="domain in s.allow" :key="domain">
-            允许跳转至 {{ domain
-            }}<button
-              @click="
-                patch({ allow: s.allow.filter((h) => h !== domain) }, s.host)
-              "
-            >
-              移除
-            </button>
-          </div>
-        </section></template
-      >
+            <button class="site-reset" @click="reset(s.host)">恢复默认</button>
+          </details>
+        </section>
+      </template>
       <template v-if="page === 'logs'"
         ><div class="row">
           <small>仅在当前浏览器会话保留最近 200 条记录</small

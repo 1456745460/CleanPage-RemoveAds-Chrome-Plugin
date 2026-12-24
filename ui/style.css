@@ -352,6 +352,51 @@ section > small a {
 section h2 + p {
   margin-bottom: 20px;
 }
+.site-search {
+  position: relative;
+}
+.site-search svg {
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  color: var(--dim);
+  pointer-events: none;
+}
+.site-search input {
+  height: 42px;
+  padding-left: 40px;
+}
+.site-list {
+  padding: 0 clamp(14px, 3vw, 22px);
+}
+.site-list details + details {
+  border-top: 1px solid var(--line);
+}
+.site-list summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.site-list summary:hover,
+.site-list summary svg,
+.site-list details[open] summary {
+  color: var(--accent);
+}
+.site-list details[open] summary {
+  border-bottom: 1px solid var(--line);
+}
+.site-list details[open] summary svg {
+  transform: rotate(180deg);
+}
+.site-reset {
+  margin: 6px 0 6px auto;
+}
 @media (max-width: 760px) {
   .dashboard {
     display: block;
