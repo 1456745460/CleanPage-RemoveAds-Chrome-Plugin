@@ -1,6 +1,6 @@
 import { it, expect } from "vitest";
 import { compile, due, selectorsFor, validate } from "../core/filters";
-import { blockPopup } from "../core/intent";
+import { blockPopup, popupDestination } from "../core/intent";
 import { checkConfig, defaults, siteFor } from "../core/model";
 import { suggestions } from "../core/learning";
 import { advertEnd } from "../core/video";
@@ -39,6 +39,34 @@ it("separates explicit links, unsolicited popups and button hijacks", () => {
   expect(blockPopup("soft", true, false, true, false)).toBe(false);
   expect(blockPopup("soft", false, false, true, false)).toBe(true);
   expect(blockPopup("smart", true, false, true, true)).toBe(false);
+});
+
+it("匹配广告中转的真实主机，保留普通分享、搜索、登录及放行目标", () => {
+  const domains = new Set(["promo.test"]);
+  const detect = (path: string, allow: string[] = []) =>
+    popupDestination(
+      new URL(path, "https://site.test"),
+      "site.test",
+      domains,
+      allow,
+    );
+  expect(detect("/go?x=//cdn.promo.test./offer")).toBe("cdn.promo.test");
+  expect(detect("/entry?destination=https%253A%252F%252Fpromo.test")).toBe(
+    "promo.test",
+  );
+  expect(detect("/pop?url=%E0%A4%A&to=/pass?next=https://promo.test")).toBe(
+    "promo.test",
+  );
+  expect(
+    detect("/out?target=https://promo.test", ["promo.test"]),
+  ).toBeUndefined();
+  expect(detect("/out?target=https://promo.test.example.org")).toBeUndefined();
+  expect(detect("/share?url=https://promo.test")).toBeUndefined();
+  expect(detect("/search?q=https://promo.test")).toBeUndefined();
+  expect(
+    detect("/oauth/authorize?redirect_uri=https://account.test"),
+  ).toBeUndefined();
+  expect(detect("/login?next=%E0%A4%A")).toBeUndefined();
 });
 
 it("路径、来源限制、例外与资源类型必须同时生效", () => {

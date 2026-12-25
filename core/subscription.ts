@@ -1,5 +1,6 @@
 import { openDB } from "idb";
 import { challengeTiming } from "./cloudflare";
+import { noTabsTiming } from "./intent";
 import { compile, feeds, extras, validate, type Library } from "./filters";
 import {
   defaults,
@@ -171,6 +172,12 @@ export function networkRules(lib: Library, config: Config) {
               operation: "append",
               value: sandbox,
             },
+            // 与沙箱同时生效，让 document_start 在后台响应之前即可识别限制。
+            {
+              header: "server-timing",
+              operation: "append",
+              value: noTabsTiming,
+            },
           ],
         },
       });
@@ -285,7 +292,7 @@ export async function initialize() {
   const cached: Snapshot | undefined = await storage.get("library", "active");
   const current = cached?.library.requests ? cached : undefined;
   const snapshot = current ?? (await loadFeeds(false));
-  const version = chrome.runtime.getManifest().version;
+  const version = chrome.runtime.getManifest().version + ":" + noTabsTiming;
   const {
     config: saved = defaults,
     pending,

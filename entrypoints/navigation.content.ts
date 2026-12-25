@@ -1,6 +1,33 @@
-import { challengeFrames, onRegularPage } from "../core/cloudflare";
-import { blockPopup } from "../core/intent";
+import {
+  challengeFrames,
+  navigationTiming,
+  onRegularPage,
+} from "../core/cloudflare";
+import { blockPopup, noTabsTiming, popupDestination } from "../core/intent";
 import type { Site } from "../core/model";
+
+// 子文档继承上层沙箱。跨域时 frameElement 为 null，由消息桥下发顶层站点策略。
+function sandboxBlocksPopups() {
+  let owner: Window = window;
+  while (true) {
+    if (
+      navigationTiming(owner)?.serverTiming.some(
+        (entry) => entry.name === noTabsTiming,
+      )
+    )
+      return true;
+    const frame = owner.frameElement;
+    if (!frame) return false;
+    const sandbox = frame.getAttribute("sandbox");
+    if (
+      sandbox !== null &&
+      !sandbox.toLowerCase().split(/\s+/).includes("allow-popups")
+    )
+      return true;
+    owner = owner.parent;
+  }
+}
+
 export default defineContentScript({
   matches: ["*://*/*"],
   excludeMatches: challengeFrames,
@@ -9,11 +36,18 @@ export default defineContentScript({
   allFrames: true,
   matchOriginAsFallback: true,
   main: onRegularPage(() => {
+    // MAIN 环境没有 WXT 上下文，同一文档只安装一次代理。
+    const installed = Symbol.for("cleanpage.navigation");
+    const page = window as Window & { [installed]?: boolean };
+    if (page[installed]) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const capture = { capture: true, signal };
     // 已挂载的宿主后来创建影子树时，普通 MutationObserver 收不到通知。
     const attach = Element.prototype.attachShadow;
-    Element.prototype.attachShadow = function (init) {
+    const attachShadow: typeof attach = function (this: Element, init) {
       const root = attach.call(this, init);
-      if (init.mode === "open")
+      if (!signal.aborted && init.mode === "open")
         this.dispatchEvent(
           new Event("cleanpage:shadow", { bubbles: true, composed: true }),
         );
@@ -21,8 +55,10 @@ export default defineContentScript({
     };
     // The first click can precede the service worker's policy response.
     let popupDomains = new Set(["tsyndicate.com"]);
-    let policy: Pick<Site, "enabled" | "level" | "allow"> = {
+    const sandboxed = sandboxBlocksPopups();
+    let policy: Pick<Site, "enabled" | "level" | "allow" | "noNewTabs"> = {
       enabled: true,
+      noNewTabs: false,
       level: "smart",
       allow: [],
     };
@@ -33,13 +69,14 @@ export default defineContentScript({
       riskyClick = false;
     function configure(event: Event) {
       const { detail } = event as CustomEvent<
-        typeof policy & { popupDomains: string[] }
+        typeof policy & { popupDomains: string[]; disposeEvent: string }
       >;
       policy = detail;
       popupDomains = new Set(detail.popupDomains);
+      if (detail.disposeEvent?.startsWith("cleanpage:dispose:"))
+        window.addEventListener(detail.disposeEvent, dispose, { signal });
     }
-    window.addEventListener("cleanpage:policy", configure);
-    window.dispatchEvent(new Event("cleanpage:ready"));
+    window.addEventListener("cleanpage:policy", configure, { signal });
     const now = () => performance.now();
     let traversal = -Infinity;
     window.addEventListener(
@@ -47,28 +84,73 @@ export default defineContentScript({
       () => {
         traversal = now();
       },
-      true,
+      capture,
     );
     const notify = (url: string, reason: string) =>
       window.dispatchEvent(
         new CustomEvent("cleanpage:blocked", { detail: { url, reason } }),
       );
-    function blockedDestination(url: URL) {
-      if (!policy.enabled || !["https:", "http:"].includes(url.protocol))
-        return false;
-      const host = url.hostname.replace(/\.$/, "");
-      if (host === location.hostname || policy.allow.includes(host))
-        return false;
-      let domain = host;
-      while (domain.includes(".")) {
-        if (popupDomains.has(domain)) {
-          notify(url.href, "广告弹窗域名");
-          return true;
-        }
-        domain = domain.slice(domain.indexOf(".") + 1);
+    function blockedDestination(url: URL, target?: string) {
+      if (!policy.enabled) return false;
+      if ((sandboxed || policy.noNewTabs) && target && opensWindow(target)) {
+        notify(url.href, "本站禁止新标签页");
+        return true;
       }
-      return false;
+      const ad = popupDestination(
+        url,
+        location.hostname,
+        popupDomains,
+        policy.allow,
+      );
+      if (!ad) return false;
+      notify(url.href, ad === url.hostname ? "广告弹窗域名" : "广告中转链接");
+      return true;
     }
+    function opensWindow(target: string) {
+      const name = target.toLowerCase();
+      if (name === "_blank") return true;
+      if (["_self", "_parent", "_top"].includes(name) || target === window.name)
+        return false;
+      return !Array.from(document.getElementsByName(target)).some(
+        (el) => el instanceof HTMLIFrameElement,
+      );
+    }
+    function elementTarget(el: Element) {
+      return (
+        el.getAttribute("target") ??
+        document.querySelector<HTMLBaseElement>("base[target]")?.target
+      );
+    }
+    function blockedForm(
+      form: HTMLFormElement,
+      submitter?: HTMLElement | null,
+    ) {
+      if (!policy.enabled || form.method === "dialog") return false;
+      const target =
+        submitter?.getAttribute("formtarget") ?? elementTarget(form);
+      const action =
+        submitter?.getAttribute("formaction") ?? form.getAttribute("action");
+      const href = action || location.href;
+      return (
+        URL.canParse(href, document.baseURI) &&
+        blockedDestination(new URL(href, document.baseURI), target)
+      );
+    }
+    function cancelForm(event: SubmitEvent) {
+      if (
+        !event.defaultPrevented &&
+        event.target instanceof HTMLFormElement &&
+        blockedForm(event.target, event.submitter)
+      )
+        event.preventDefault();
+    }
+    window.addEventListener("submit", cancelForm, capture);
+    window.addEventListener("submit", cancelForm, { signal });
+    // submit() 跳过 submit 事件，requestSubmit() 和普通提交由事件处理。
+    const submit = HTMLFormElement.prototype.submit;
+    const submitForm = function (this: HTMLFormElement) {
+      if (signal.aborted || !blockedForm(this)) submit.call(this);
+    };
     function linkUrl(link: HTMLAnchorElement | HTMLAreaElement | null) {
       const href = link?.href;
       return typeof href === "string" && URL.canParse(href)
@@ -77,9 +159,10 @@ export default defineContentScript({
     }
     // Detached anchors never dispatch their click through the window.
     const click = HTMLAnchorElement.prototype.click;
-    HTMLAnchorElement.prototype.click = function () {
-      const url = !this.isConnected && linkUrl(this);
-      if (url && blockedDestination(url)) return;
+    const ownClick = Object.hasOwn(HTMLAnchorElement.prototype, "click");
+    const clickLink = function (this: HTMLAnchorElement) {
+      const url = !signal.aborted && !this.isConnected && linkUrl(this);
+      if (url && blockedDestination(url, elementTarget(this))) return;
       click.call(this);
     };
     function cancelAdLink(event: MouseEvent) {
@@ -88,8 +171,8 @@ export default defineContentScript({
       if (!(target instanceof Element)) return;
       const link = target.closest<HTMLAnchorElement>("a[href],area[href]");
       const url = linkUrl(link);
-      if (!url || !policy.enabled) return;
-      if (blockedDestination(url)) {
+      if (!link || !url || !policy.enabled) return;
+      if (blockedDestination(url, elementTarget(link))) {
         event.preventDefault();
         return;
       }
@@ -110,8 +193,8 @@ export default defineContentScript({
       }
     }
     // Recheck after page handlers in case they changed the link during the click.
-    window.addEventListener("click", cancelAdLink);
-    window.addEventListener("auxclick", cancelAdLink, true);
+    window.addEventListener("click", cancelAdLink, { signal });
+    window.addEventListener("auxclick", cancelAdLink, capture);
     function transparentOverlay(el: Element) {
       const rect = el.getBoundingClientRect();
       if (rect.width * rect.height < innerWidth * innerHeight * 0.28)
@@ -136,7 +219,7 @@ export default defineContentScript({
           "a[href],area[href]",
         );
         const url = linkUrl(anchor);
-        if (url && blockedDestination(url)) {
+        if (anchor && url && blockedDestination(url, elementTarget(anchor))) {
           // Keep the player's own click handler, cancel only browser navigation.
           event.preventDefault();
           return;
@@ -187,7 +270,7 @@ export default defineContentScript({
           notify(url.href, "透明覆盖层");
         }
       },
-      true,
+      capture,
     );
     const loginOrPayment = (url: URL) =>
       /\b(oauth2?|authorize|login|signin|pay|checkout)\b/i.test(
@@ -201,7 +284,7 @@ export default defineContentScript({
     };
     const navigation = (window as Window & { navigation?: EventTarget })
       .navigation;
-    navigation?.addEventListener("navigate", (event) => {
+    function onNavigate(event: Event) {
       const nav = event as NavigationEvent;
       if (
         !policy.enabled ||
@@ -213,6 +296,10 @@ export default defineContentScript({
       )
         return;
       const dest = new URL(nav.destination.url);
+      if (blockedDestination(dest)) {
+        nav.preventDefault();
+        return;
+      }
       if (
         !["http:", "https:"].includes(dest.protocol) ||
         dest.hostname === location.hostname ||
@@ -241,18 +328,20 @@ export default defineContentScript({
         return;
       nav.preventDefault();
       notify(dest.href, "非预期的跨站跳转");
-    });
+    }
+    navigation?.addEventListener("navigate", onNavigate, { signal });
     const open = window.open;
-    window.open = function (url, target, features) {
-      if (!policy.enabled) return open.call(window, url, target, features);
+    const openWindow: typeof open = function (url, target, features) {
+      if (signal.aborted || !policy.enabled)
+        return open.call(window, url, target, features);
       let dest: URL;
       try {
-        dest = new URL(String(url || "about:blank"), location.href);
+        dest = new URL(String(url || "about:blank"), document.baseURI);
       } catch {
         return null;
       }
       const external = dest.hostname !== location.hostname;
-      if (blockedDestination(dest)) return null;
+      if (blockedDestination(dest, target || "_blank")) return null;
       if (
         target &&
         ["_self", "_parent", "_top"].includes(target.toLowerCase()) &&
@@ -274,5 +363,25 @@ export default defineContentScript({
       used = true;
       return open.call(window, url, target, features);
     };
+    function dispose() {
+      controller.abort();
+      delete page[installed];
+      // 仅撤销自己的代理，保留网站随后安装的处理函数。
+      if (window.open === openWindow) window.open = open;
+      if (HTMLFormElement.prototype.submit === submitForm)
+        HTMLFormElement.prototype.submit = submit;
+      if (HTMLAnchorElement.prototype.click === clickLink) {
+        if (ownClick) HTMLAnchorElement.prototype.click = click;
+        else Reflect.deleteProperty(HTMLAnchorElement.prototype, "click");
+      }
+      if (Element.prototype.attachShadow === attachShadow)
+        Element.prototype.attachShadow = attach;
+    }
+    page[installed] = true;
+    Element.prototype.attachShadow = attachShadow;
+    HTMLFormElement.prototype.submit = submitForm;
+    HTMLAnchorElement.prototype.click = clickLink;
+    window.open = openWindow;
+    window.dispatchEvent(new Event("cleanpage:ready"));
   }),
 });

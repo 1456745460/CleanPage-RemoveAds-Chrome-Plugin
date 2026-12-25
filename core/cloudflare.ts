@@ -26,11 +26,17 @@ function responseWindow() {
   return owner;
 }
 
-export function onRegularPage(start: () => void) {
-  return () => {
+export function navigationTiming(owner: Window) {
+  return owner.performance.getEntriesByType("navigation")[0] as
+    PerformanceNavigationTiming | undefined;
+}
+
+export function onRegularPage<Args extends unknown[]>(
+  start: (...args: Args) => void,
+) {
+  return (...args: Args) => {
     const owner = responseWindow();
-    const navigation = owner.performance.getEntriesByType("navigation")[0] as
-      PerformanceNavigationTiming | undefined;
+    const navigation = navigationTiming(owner);
     if (
       navigation?.serverTiming.some((entry) => entry.name === challengeTiming)
     )
@@ -44,7 +50,7 @@ export function onRegularPage(start: () => void) {
             '#challenge-stage, #cf-challenge-running, form#challenge-form[action*="__cf_chl"], script[src*="/cdn-cgi/challenge-platform/"]',
           )
         )
-          start();
+          start(...args);
       };
       if (owner.document.readyState === "loading")
         owner.document.addEventListener("DOMContentLoaded", check, {
@@ -53,6 +59,6 @@ export function onRegularPage(start: () => void) {
       else check();
       return;
     }
-    start();
+    start(...args);
   };
 }

@@ -24,14 +24,23 @@ const server = createServer((req, res) => {
     return;
   }
   if (req.url === "/forbidden") res.writeHead(403);
+  if (req.url === "/early") {
+    res.end(`<!doctype html><body>
+      <a target="early" href="/next">早期脚本</a>
+      <script>document.querySelector('a').click()</script>`);
+    return;
+  }
   if (req.url === "/player") {
     res.setHeader("Content-Security-Policy", "object-src 'none'");
     res.end(`<!doctype html><body>
       <a id="rotate" target="_blank" href="https://${Date.now()}.test/play" onclick="this.dataset.playing='yes'">播放</a>
       <button id="blank" onclick="const tab = window.open('/blank','_blank'); if(tab) tab.location='https://new-target.test'">播放</button>
       <button id="empty" onclick="const tab = window.open('about:blank','_blank'); if(tab) tab.location='https://second-target.test'">空白中转</button>
+      <button id="relay" onclick="window.open('/go?key=https%3A%2F%2Fnew-host.test')">中转</button>
       <form action="/next" target="promo"><button>播放</button></form>
+      <button id="submit" onclick="document.forms[0].submit()">直接提交</button>
       <iframe srcdoc='<a href="/next" target="_blank">播放</a>'></iframe>
+      <button id="self" onclick="window.open('#here','_self')">本站</button>
       <a id="same" href="#playing">当前页</a>
     </body>`);
     return;
@@ -156,6 +165,21 @@ try {
       rewritten.href = "https://ads.tsyndicate.com/direct";
     };
     document.body.append(rewritten);
+    const relay = document.createElement("button");
+    relay.id = "relay";
+    relay.textContent = "播放";
+    relay.onclick = () => window.open("/pop?url=" + encodeURIComponent(ad));
+    document.body.append(relay);
+    const nested = document.createElement("a");
+    nested.id = "nested";
+    nested.target = "_blank";
+    nested.textContent = "中转推荐";
+    nested.href =
+      "/go?to=" +
+      encodeURIComponent(
+        "/out?target=" + encodeURIComponent(encodeURIComponent(ad)),
+      );
+    document.body.append(nested);
     const frame = document.createElement("iframe");
     frame.srcdoc = '<a target="_blank" href="' + ad + '">播放</a>';
     document.body.append(frame);
@@ -163,6 +187,8 @@ try {
   await page.click("#player span");
   await page.click("#detached");
   await page.click("#rewritten");
+  await page.click("#relay");
+  await page.click("#nested");
   await page.frameLocator("iframe").locator("a").click();
   assert.equal(await page.getAttribute("#player", "data-playing"), "yes");
   const popup = page.waitForEvent("popup");
@@ -172,7 +198,7 @@ try {
   ctx.off("page", countPage);
   assert.equal(created.length, 1, "仅正常帮助链接应创建标签页");
   assert.equal(created[0], help);
-  console.log("4 种广告点击创建 0 个标签页，正常链接创建 1 个");
+  console.log("直接、改写和多层中转广告创建 0 个标签页，正常链接创建 1 个");
   await help.close();
   const rules = await worker.evaluate(
     async () => (await chrome.declarativeNetRequest.getDynamicRules()).length,
@@ -501,6 +527,12 @@ try {
     "Cloudflare 验证页保留原始脚本接口和 CSP，同一网址恢复正常防护通过",
   );
   const playerUrl = new URL("/player", page.url()).href;
+  const sandboxErrors = [];
+  page.on("console", (message) => {
+    if (message.text().includes("allow-popups"))
+      sandboxErrors.push(message.text());
+  });
+  await page.goto(new URL("/early", playerUrl).href);
   const response = await page.goto(playerUrl);
   await options.evaluate(() => {
     window.newTabs = [];
@@ -511,22 +543,36 @@ try {
   await page.click("#rotate");
   await page.click("#blank");
   await page.click("#empty");
+  await page.click("#relay");
   await page.click("form button");
+  await page.click("#submit");
   await page.frameLocator("iframe").locator("a").click();
+  await page.click("#self");
+  await page.waitForURL("**/player#here");
   await page.click("#same");
   await page.waitForURL("**/player#playing");
   assert.equal(await page.getAttribute("#rotate", "data-playing"), "yes");
   ctx.off("page", countPage);
   assert.equal(created.length, 0, "禁止新标签页时任何目标均不得创建窗口");
   assert.deepEqual(await options.evaluate(() => window.newTabs), []);
+  assert.deepEqual(sandboxErrors, [], "页面脚本应在调用原生弹窗前拦截");
   assert.match(response.headers()["content-security-policy"], /object-src/);
   await send({ type: "patch", host, patch: { noNewTabs: false } });
   await page.reload();
+  await page.evaluate(() => {
+    const frame = document.createElement("iframe");
+    frame.id = "sandbox";
+    frame.sandbox = "allow-scripts allow-same-origin";
+    frame.srcdoc = '<a target="_blank" href="/next">链接</a>';
+    document.body.append(frame);
+  });
+  await page.frameLocator("#sandbox").locator("a").click();
+  assert.deepEqual(sandboxErrors, [], "同源 iframe 自带沙箱限制也应提前处理");
   const restored = page.waitForEvent("popup");
   await page.click("form button");
   await (await restored).close();
   assert.equal(await options.evaluate(() => window.newTabs.length), 1);
-  console.log("来源站点规则命中，5 种路径 Chrome 新建标签数为 0，关闭后为 1");
+  console.log("禁止新标签页时各路径均无沙箱弹窗报错，关闭后正常打开");
   await send({ type: "sync" });
   const old = (await state()).status;
   const installed = await worker.evaluate(

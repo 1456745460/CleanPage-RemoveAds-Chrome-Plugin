@@ -307,6 +307,7 @@ export default defineBackground(() => {
       case "policy":
         return {
           enabled: site.enabled && config.navigation,
+          noNewTabs: site.noNewTabs,
           level: site.level,
           allow: site.allow,
           popupDomains: snapshot.library.popup,

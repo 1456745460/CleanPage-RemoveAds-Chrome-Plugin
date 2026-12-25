@@ -1,4 +1,5 @@
 import type { Rule, Site } from "./model";
+import type { ContentRuntime } from "./content-runtime";
 import { fingerprint, matchRule, sourceHost } from "./fingerprint";
 
 import { frameLayout } from "./frame-layout";
@@ -48,7 +49,8 @@ export const canSelect = (el: Element) =>
   (document.body?.contains(el) || el.getRootNode() instanceof ShadowRoot) &&
   !el.matches("body,script,link,style,meta,noscript,template");
 export type Hit = { label: string; id?: string };
-export function createFilter() {
+export function createFilter(runtime: ContentRuntime) {
+  const { ctx, send } = runtime;
   const display = visibility();
   let settings: DetectionSettings;
   let shadows = new WeakSet<ShadowRoot>();
@@ -71,7 +73,7 @@ export function createFilter() {
   let reviewing = false;
   const pending = new Set<Element>();
   const parents = new Set<Element>();
-  const frames = frameLayout((el) => {
+  const frames = frameLayout(ctx, (el) => {
     if (site?.enabled) {
       parents.add(el);
       schedule();
@@ -79,9 +81,10 @@ export function createFilter() {
   });
   let frame = 0;
   function schedule() {
-    if (frame) return;
+    if (frame || ctx.isInvalid) return;
     const run = () => {
       frame = 0;
+      if (ctx.isInvalid) return;
       scan(pending, parents);
       pending.clear();
       parents.clear();
@@ -188,7 +191,8 @@ export function createFilter() {
       "data-tracker-key",
     ],
   };
-  window.addEventListener(
+  ctx.addEventListener(
+    window,
     "cleanpage:shadow",
     (event) => {
       const target = event.composedPath()[0];
@@ -197,7 +201,7 @@ export function createFilter() {
         schedule();
       }
     },
-    true,
+    { capture: true },
   );
   function imageLoaded(event: Event) {
     if (visualRules.size && event.target instanceof HTMLImageElement) {
@@ -205,7 +209,7 @@ export function createFilter() {
       schedule();
     }
   }
-  document.addEventListener("load", imageLoaded, true);
+  ctx.addEventListener(document, "load", imageLoaded, { capture: true });
   function render() {
     const next = reviewing
       ? new Set<Element>()
@@ -249,6 +253,7 @@ export function createFilter() {
           videos.add(el);
           watchVideo(
             el,
+            runtime,
             playback.signal,
             () => !reviewing && hidden.has(el) && el.matches(adVideo),
           );
@@ -317,7 +322,10 @@ export function createFilter() {
           if (site.enabled && !shadows.has(tree)) {
             shadows.add(tree);
             observer.observe(tree, observeOptions);
-            tree.addEventListener("load", imageLoaded, true);
+            tree.addEventListener("load", imageLoaded, {
+              capture: true,
+              signal: playback.signal,
+            });
           }
           for (const child of tree.children) {
             deep.add(child);
@@ -380,18 +388,16 @@ export function createFilter() {
     if (lookups.size) {
       const cache = sourcesCache;
       const hosts = [...lookups.keys()];
-      void chrome.runtime
-        .sendMessage({ type: "sources", hosts })
-        .then((matches: boolean[]) => {
-          if (cache !== sourcesCache || !Array.isArray(matches)) return;
-          hosts.forEach((host, i) => {
-            cache.set(host, !!matches[i]);
-            if (matches[i])
-              for (const el of lookups.get(host)!)
-                if (el.isConnected) parents.add(el);
-          });
-          if (parents.size) schedule();
+      void send({ type: "sources", hosts }).then((matches: boolean[]) => {
+        if (cache !== sourcesCache || !Array.isArray(matches)) return;
+        hosts.forEach((host, i) => {
+          cache.set(host, !!matches[i]);
+          if (matches[i])
+            for (const el of lookups.get(host)!)
+              if (el.isConnected) parents.add(el);
         });
+        if (parents.size) schedule();
+      });
     }
     for (const el of hidden.keys()) if (!el.isConnected) touched.add(el);
     for (const el of temporary) {
@@ -434,13 +440,26 @@ export function createFilter() {
     }
     render();
     if (count)
-      void chrome.runtime.sendMessage({
+      void send({
         type: "log",
         kind: "element",
         reason: hits.values().next().value?.label || "隐藏元素",
         count,
       });
   }
+  function stop() {
+    playback.abort();
+    observer.disconnect();
+    if (window === parent) cancelAnimationFrame(frame);
+    else clearTimeout(frame);
+    frame = 0;
+    pending.clear();
+    parents.clear();
+  }
+  ctx.onInvalidated(() => {
+    stop();
+    display.dispose();
+  });
   function refresh(
     next: Site,
     selectors: string[],
@@ -451,14 +470,8 @@ export function createFilter() {
     settings = options;
     shadows = new WeakSet();
     videos = new WeakSet();
-    playback.abort();
+    stop();
     playback = new AbortController();
-    observer.disconnect();
-    if (window === parent) cancelAnimationFrame(frame);
-    else clearTimeout(frame);
-    frame = 0;
-    pending.clear();
-    parents.clear();
     exempt = new WeakSet<Element>();
     site = next;
     cosmetic = site.enabled && settings.generic;
@@ -488,7 +501,7 @@ export function createFilter() {
     }
     if (!site.enabled) temporary.clear();
     scan([document.body]);
-    if (site.enabled) {
+    if (site.enabled && ctx.isValid) {
       observer.observe(document.body, observeOptions);
       observer.observe(document.documentElement, {
         attributeFilter: ["style", "class"],

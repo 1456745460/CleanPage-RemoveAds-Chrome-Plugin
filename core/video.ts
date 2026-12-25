@@ -1,3 +1,5 @@
+import type { ContentRuntime } from "./content-runtime";
+
 export function advertEnd(
   label: string,
   start: number,
@@ -30,14 +32,21 @@ export const videoLayer =
 // 仅处理播放器主动提供的章节或元数据。字幕和普通媒体地址不参与判断。
 export function watchVideo(
   video: HTMLVideoElement,
+  runtime: ContentRuntime,
   signal: AbortSignal,
   blocked: () => boolean,
 ) {
   function pauseAd() {
-    if (blocked() && !video.paused) video.pause();
+    if (runtime.ctx.isValid && blocked() && !video.paused) video.pause();
   }
   function skipMarkedBreak() {
-    if (video.paused || video.seeking || video.duration <= 0 || blocked())
+    if (
+      runtime.ctx.isInvalid ||
+      video.paused ||
+      video.seeking ||
+      video.duration <= 0 ||
+      blocked()
+    )
       return;
     for (const track of Array.from(video.textTracks)) {
       if (track.kind !== "metadata" && track.kind !== "chapters") continue;
@@ -54,7 +63,7 @@ export function watchVideo(
         for (let i = 0; i < video.seekable.length; i++)
           if (video.seekable.start(i) <= end && end <= video.seekable.end(i)) {
             video.currentTime = end;
-            void chrome.runtime.sendMessage({
+            void runtime.send({
               type: "log",
               kind: "element",
               reason: "已跳过广告时间段",

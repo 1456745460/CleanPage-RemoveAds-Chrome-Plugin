@@ -115,5 +115,11 @@ export function visibility() {
     marked = next;
     for (const el of marked) repair(el);
   }
-  return { apply, repair, has: (el: Element) => marked.has(el) };
+  function dispose() {
+    if (document.body) apply(new Set(), false);
+    document.adoptedStyleSheets = document.adoptedStyleSheets.filter(
+      (item) => item !== sheet,
+    );
+  }
+  return { apply, repair, dispose, has: (el: Element) => marked.has(el) };
 }

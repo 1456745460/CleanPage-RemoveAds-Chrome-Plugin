@@ -2,9 +2,10 @@ import { patternFor, visualKey } from "./learning";
 import { fingerprint, sourceHost, matchRule } from "./fingerprint";
 import { canSelect, type PageFilter } from "./filter-page";
 import { levels, type Site, type Rule } from "./model";
+import type { ContentRuntime } from "./content-runtime";
 
-const send = (message: object) => chrome.runtime.sendMessage(message);
-export function createPicker(filter: PageFilter) {
+export function createPicker(filter: PageFilter, runtime: ContentRuntime) {
+  const { ctx, request, send } = runtime;
   const host = document.createElement("div");
   host.style.cssText =
     "all:initial!important;position:fixed!important;inset:0!important;pointer-events:none!important;z-index:2147483647!important";
@@ -42,8 +43,14 @@ export function createPicker(filter: PageFilter) {
   const history: Array<() => void | Promise<void>> = [];
   async function apply(message: object) {
     const result = await send(message);
-    if (result?.error) throw new Error(result.error);
+    if (!result) throw new Error("扩展请求失败");
+    if (result.error) throw new Error(result.error);
   }
+  ctx.onInvalidated(() => {
+    clearTimeout(timer);
+    controller.abort();
+    host.remove();
+  });
   function close() {
     clearTimeout(timer);
     controller.abort();
@@ -57,6 +64,7 @@ export function createPicker(filter: PageFilter) {
   }
   close();
   function show(label: string, actions: Record<string, () => void> = {}) {
+    if (ctx.isInvalid) return;
     clearTimeout(timer);
     panel.hidden = false;
     const title = document.createElement("strong");
@@ -280,7 +288,10 @@ export function createPicker(filter: PageFilter) {
           close();
           filter.restore(el);
           const pattern = learning ? patternFor(el) : "";
-          if (pattern) void apply({ type: "feedback", pattern });
+          if (pattern)
+            void apply({ type: "feedback", pattern }).catch(() =>
+              show("反馈保存失败"),
+            );
         },
         永久保留: () => save(el, ruleFor(el, "keep")),
       };
@@ -330,13 +341,16 @@ export function createPicker(filter: PageFilter) {
     ball.style.top =
       Math.max(0, Math.min(innerHeight - 44, innerHeight * position.y)) + "px";
   }
-  void chrome.storage.local.get("ballPosition").then((result) => {
-    const saved = result.ballPosition as Partial<typeof position> | undefined;
-    if (typeof saved?.right === "boolean" && typeof saved.y === "number") {
-      position = { right: saved.right, y: saved.y };
-    }
-    place();
-  });
+  void request(() => chrome.storage.local.get("ballPosition")).then(
+    (result) => {
+      if (!result) return;
+      const saved = result.ballPosition as Partial<typeof position> | undefined;
+      if (typeof saved?.right === "boolean" && typeof saved.y === "number") {
+        position = { right: saved.right, y: saved.y };
+      }
+      place();
+    },
+  );
   ball.onpointerdown = (e) => {
     dragged = false;
     ball.setPointerCapture(e.pointerId);
@@ -355,28 +369,31 @@ export function createPicker(filter: PageFilter) {
   ball.onlostpointercapture = () => {
     ball.onpointermove = null;
     place();
-    if (dragged) void chrome.storage.local.set({ ballPosition: position });
+    if (dragged)
+      void request(() => chrome.storage.local.set({ ballPosition: position }));
   };
   ball.onclick = (e) => {
     if (!dragged || !e.detail) menu();
   };
-  window.addEventListener("resize", place);
-  document.addEventListener("fullscreenchange", () => {
+  ctx.addEventListener(window, "resize", place);
+  ctx.addEventListener(document, "fullscreenchange", () => {
     ball.hidden = !site?.ball || !!document.fullscreenElement;
   });
-  window.addEventListener(
+  ctx.addEventListener(
+    window,
     "contextmenu",
     (event) => {
       context = event.target instanceof Element ? event.target : undefined;
     },
-    true,
+    { capture: true },
   );
-  window.addEventListener(
+  ctx.addEventListener(
+    window,
     "keydown",
     (event) => {
       if (event.key === "Escape" && !panel.hidden) close();
     },
-    true,
+    { capture: true },
   );
   return {
     update(

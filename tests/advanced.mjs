@@ -330,6 +330,110 @@ try {
   await visible("#pictured");
   console.log("本地图片特征、关闭比对与撤销通过");
   assert.deepEqual(errors, []);
+
+  const embedded = page.frameLocator("iframe[src]").locator("body");
+  await patch({ noNewTabs: true });
+  await page.reload();
+  await hidden("#original");
+  await embedded.evaluate((body) => {
+    window.addEventListener(
+      "cleanpage:blocked",
+      () => (body.dataset.blocked = "yes"),
+    );
+    body.insertAdjacentHTML(
+      "beforeend",
+      `<button onclick="window.open('/offer')">播放</button>`,
+    );
+  });
+  const tabCount = ctx.pages().length;
+  await embedded.locator("button").click();
+  assert.equal(await embedded.getAttribute("data-blocked"), "yes");
+  assert.equal(
+    ctx.pages().length,
+    tabCount,
+    "跨域子页应遵循顶层站点的弹窗限制",
+  );
+  await options.evaluate(
+    (tabId) =>
+      chrome.scripting.executeScript({
+        target: { tabId },
+        world: "MAIN",
+        files: ["content-scripts/navigation.js"],
+      }),
+    tab,
+  );
+  const notifications = await page.evaluate(() => {
+    let count = 0;
+    const el = document.createElement("div");
+    el.addEventListener("cleanpage:shadow", () => count++);
+    el.attachShadow({ mode: "open" });
+    return count;
+  });
+  assert.equal(notifications, 1, "再次注入时不应重复代理页面接口");
+  await page.evaluate(() => {
+    window.pageSubmit = () => {};
+    HTMLFormElement.prototype.submit = window.pageSubmit;
+  });
+
+  // 页面级 pageerror 收不到扩展隔离环境中的异常。
+  const session = await ctx.newCDPSession(page);
+  let extensionContext;
+  session.on("Runtime.executionContextCreated", ({ context }) => {
+    if (context.origin.startsWith("chrome-extension://"))
+      extensionContext = context.id;
+  });
+  session.on("Runtime.exceptionThrown", ({ exceptionDetails }) => {
+    errors.push(
+      exceptionDetails.exception?.description ?? exceptionDetails.text,
+    );
+  });
+  await session.send("Runtime.enable");
+  assert(extensionContext);
+  await options.evaluate(() => {
+    setTimeout(() => chrome.runtime.reload(), 0);
+  });
+  const invalid = await session.send("Runtime.evaluate", {
+    contextId: extensionContext,
+    expression: `new Promise(resolve => {
+      const timer = setInterval(() => {
+        if (!chrome.runtime?.id) {
+          clearInterval(timer);
+          resolve(true);
+        }
+      }, 20);
+      setTimeout(() => resolve(false), 5000);
+    })`,
+    awaitPromise: true,
+  });
+  assert.equal(invalid.result.value, true);
+  await insert('<div id="late-ad" class="ad-banner">ad</div>');
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent("cleanpage:blocked", {
+        detail: { url: "https://popup.test/", reason: "test" },
+      }),
+    );
+    return new Promise((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve)),
+    );
+  });
+  assert.deepEqual(errors, []);
+  assert(
+    await page.locator("#late-ad").isVisible(),
+    "失效脚本应停止扫描新元素",
+  );
+  assert(await page.locator("#original").isVisible(), "失效后应清除旧隐藏标记");
+  assert(
+    await page.evaluate(() => window.open.toString().includes("[native code]")),
+    "失效后应释放页面的弹窗代理",
+  );
+  assert(
+    await page.evaluate(
+      () => HTMLFormElement.prototype.submit === window.pageSubmit,
+    ),
+    "保留网站自行安装的处理函数",
+  );
+  console.log("扩展重载后旧页面停止过滤和消息上报，无未捕获异常");
 } finally {
   await ctx.close();
 }
